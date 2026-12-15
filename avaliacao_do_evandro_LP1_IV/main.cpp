@@ -1,305 +1,353 @@
-#include <cstdio>
-#include <iostream>
 #include <iomanip>
-#include <limits>
+#include <iostream>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
 using namespace std;
 
-// ============================================================
-// INTERFACES
-// ============================================================
-
-class IOperacoesBancarias {
+class IOperacoesCarrinho {
 public:
-    virtual ~IOperacoesBancarias() {}
-
-    virtual void depositar(double valor) = 0;
-    virtual bool sacar(double valor) = 0;
-    virtual double consultarSaldo() const = 0;
-    virtual void exibirDados() const = 0;
+    virtual ~IOperacoesCarrinho() = default;
+    virtual bool adicionarItem(const string& nome, double preco, int qtd) = 0;
+    virtual bool removerItem(const string& nome) = 0;
+    virtual double consultarTotal() const = 0;
+    virtual void exibirCarrinho() const = 0;
 };
 
-class IRendimento {
+class IDesconto {
 public:
-    virtual ~IRendimento() {}
-
-    virtual void aplicarJuros() = 0;
+    virtual ~IDesconto() = default;
+    virtual void aplicarDesconto() = 0;
 };
 
-// ============================================================
-// CLASSE ABSTRATA CONTA
-// ============================================================
+static string moeda(double valor) {
+    ostringstream out;
+    out << "R$ " << fixed << setprecision(2) << valor;
+    return out.str();
+}
 
-class Conta : public IOperacoesBancarias {
-protected:
-    string numero;
-    string titular;
-    double saldo;
+class Carrinho : public IOperacoesCarrinho {
+private:
+    string codigo;
+    string cliente;
+    double total;
+    vector<string> itens;
     vector<string> historico;
 
-    void registrar(const string& texto) {
-        historico.push_back(texto);
+protected:
+    void registrarHistorico(const string& mensagem) { historico.push_back(mensagem); }
+
+    double totalBruto() const { return total; }
+
+    bool itemValido(const string& nome, double preco, int qtd) const {
+        return !nome.empty() && nome.find(';') == string::npos && preco > 0.0 && qtd > 0;
     }
 
-    static string moeda(double v) {
-        char buf[64];
-        snprintf(buf, sizeof(buf), "R$ %.2f", v);
-        return string(buf);
+    int quantidadeTotalItens() const {
+        int soma = 0;
+        for (const string& linha : itens) {
+            string n;
+            double p;
+            int q;
+            if (lerLinha(linha, n, p, q)) soma += q;
+        }
+        return soma;
     }
 
-public:
-    Conta(const string& numero, const string& titular, double saldoInicial = 0.0)
-        : numero(numero), titular(titular), saldo(saldoInicial) {
-        registrar("Conta aberta com saldo inicial de " + moeda(saldoInicial));
+    void inserirItem(const string& nome, double preco, int qtd) {
+        ostringstream linha;
+        linha << nome << ';' << preco << ';' << qtd;
+        itens.push_back(linha.str());
+        total += preco * qtd;
+        registrarHistorico("Adicionado: " + nome + " (" + to_string(qtd) + " x " + moeda(preco) + ")");
     }
 
-    virtual ~Conta() {}
-
-    const string& getNumero() const {
-        return numero;
-    }
-
-    void depositar(double valor) override {
-        if (valor <= 0) {
-            cout << "Valor invalido para deposito.\n";
-            registrar("Deposito recusado (valor invalido)");
+    void imprimirBase(const string& tipo) const {
+        cout << "\n=== Carrinho " << codigo << " [" << tipo << "] - Cliente: " << cliente << " ===\n";
+        if (itens.empty()) {
+            cout << "  (vazio)\n";
             return;
         }
-        saldo += valor;
-        registrar("Deposito de " + moeda(valor));
-        cout << "Deposito realizado com sucesso.\n";
+        for (const string& linha : itens) {
+            string n;
+            double p;
+            int q;
+            if (lerLinha(linha, n, p, q)) {
+                cout << "  - " << n << " | " << q << " x " << moeda(p) << " = " << moeda(p * q) << "\n";
+            }
+        }
     }
 
-    bool sacar(double valor) override = 0;
-
-    double consultarSaldo() const override {
-        return saldo;
+    static bool lerLinha(const string& linha, string& nome, double& preco, int& qtd) {
+        istringstream in(linha);
+        string campoPreco, campoQtd;
+        if (!getline(in, nome, ';') || !getline(in, campoPreco, ';') || !getline(in, campoQtd, ';')) {
+            return false;
+        }
+        try {
+            preco = stod(campoPreco);
+            qtd = stoi(campoQtd);
+        } catch (...) {
+            return false;
+        }
+        return true;
     }
 
-    void exibirDados() const override {
-        cout << "Numero: " << numero << "\n"
-             << "Titular: " << titular << "\n"
-             << "Saldo : " << moeda(saldo) << "\n";
+public:
+    Carrinho(string codigo, string cliente)
+        : codigo(move(codigo)), cliente(move(cliente)), total(0.0) {}
+
+    ~Carrinho() override = default;
+
+    bool removerItem(const string& nome) override {
+        for (size_t i = 0; i < itens.size(); ++i) {
+            string n;
+            double p;
+            int q;
+            if (lerLinha(itens[i], n, p, q) && n == nome) {
+                total -= p * q;
+                if (total < 0.0) total = 0.0;
+                itens.erase(itens.begin() + static_cast<long>(i));
+                registrarHistorico("Removido: " + nome);
+                return true;
+            }
+        }
+        registrarHistorico("Falha ao remover: " + nome + " (nao encontrado)");
+        return false;
     }
+
+    double consultarTotal() const override { return total; }
 
     void exibirHistorico() const {
-        cout << "--- Historico da conta " << numero << " ---\n";
+        cout << "\n--- Historico do carrinho " << codigo << " ---\n";
+        if (historico.empty()) cout << "  (sem transacoes)\n";
         for (size_t i = 0; i < historico.size(); ++i) {
-            cout << i + 1 << ". " << historico[i] << "\n";
+            cout << "  " << (i + 1) << ". " << historico[i] << "\n";
         }
     }
+
+    const string& getCodigo() const { return codigo; }
+    const string& getCliente() const { return cliente; }
 };
 
-// ============================================================
-// CLASSE CONTA CORRENTE
-// ============================================================
-
-class ContaCorrente : public Conta {
+class CarrinhoComum : public Carrinho {
 private:
-    double limiteChequeEspecial;
+    int limiteItens;
 
 public:
-    ContaCorrente(const string& numero, const string& titular,
-                  double saldoInicial, double limite)
-        : Conta(numero, titular, saldoInicial),
-          limiteChequeEspecial(limite) {}
+    CarrinhoComum(string codigo, string cliente, int limiteItens)
+        : Carrinho(move(codigo), move(cliente)), limiteItens(limiteItens) {}
 
-    bool sacar(double valor) override {
-        if (valor <= 0) {
-            cout << "Valor invalido para saque.\n";
-            registrar("Saque recusado (valor invalido)");
+    bool adicionarItem(const string& nome, double preco, int qtd) override {
+        if (!itemValido(nome, preco, qtd)) {
+            registrarHistorico("Falha ao adicionar: dados invalidos");
             return false;
         }
-        if (valor > saldo + limiteChequeEspecial) {
-            cout << "Saque negado: ultrapassa saldo + cheque especial.\n";
-            registrar("Saque de " + moeda(valor) + " negado (limite excedido)");
+        if (quantidadeTotalItens() + qtd > limiteItens) {
+            registrarHistorico("Falha ao adicionar " + nome + ": limite de " +
+                               to_string(limiteItens) + " itens excedido");
             return false;
         }
-        saldo -= valor;
-        registrar("Saque de " + moeda(valor));
-        cout << "Saque realizado com sucesso.\n";
+        inserirItem(nome, preco, qtd);
         return true;
     }
 
-    void exibirDados() const override {
-        cout << "Tipo: Conta Corrente\n";
-        Conta::exibirDados();
-        cout << "Cheque especial: " << moeda(limiteChequeEspecial) << "\n";
+    void exibirCarrinho() const override {
+        imprimirBase("Comum");
+        cout << "  Itens: " << quantidadeTotalItens() << "/" << limiteItens << "\n";
+        cout << "  Total: " << moeda(consultarTotal()) << "\n";
     }
 };
 
-// ============================================================
-// CLASSE CONTA POUPANCA
-// ============================================================
-
-class ContaPoupanca : public Conta, public IRendimento {
+class CarrinhoPremium : public Carrinho, public IDesconto {
 private:
-    double taxaJuros;
+    double taxaDesconto;
+    double valorDesconto = 0;
 
 public:
-    ContaPoupanca(const string& numero, const string& titular,
-                  double saldoInicial, double taxa)
-        : Conta(numero, titular, saldoInicial),
-          taxaJuros(taxa) {}
+    CarrinhoPremium(string codigo, string cliente, double taxaDesconto)
+        : Carrinho(move(codigo), move(cliente)), taxaDesconto(taxaDesconto) {}
 
-    bool sacar(double valor) override {
-        if (valor <= 0) {
-            cout << "Valor invalido para saque.\n";
-            registrar("Saque recusado (valor invalido)");
+    bool adicionarItem(const string& nome, double preco, int qtd) override {
+        if (!itemValido(nome, preco, qtd)) {
+            registrarHistorico("Falha ao adicionar: dados invalidos");
             return false;
         }
-        if (valor > saldo) {
-            cout << "Saque negado: saldo insuficiente (poupanca nao tem cheque especial).\n";
-            registrar("Saque de " + moeda(valor) + " negado (saldo insuficiente)");
-            return false;
-        }
-        saldo -= valor;
-        registrar("Saque de " + moeda(valor));
-        cout << "Saque realizado com sucesso.\n";
+        inserirItem(nome, preco, qtd);
         return true;
     }
 
-    void aplicarJuros() override {
-        double rendimento = saldo * taxaJuros / 100.0;
-        saldo += rendimento;
-        registrar("Juros aplicados: +" + moeda(rendimento));
-        cout << "Juros aplicados: +" << moeda(rendimento) << "\n";
+    void aplicarDesconto() override {
+        valorDesconto = totalBruto() * taxaDesconto;
+        registrarHistorico("Desconto de " + to_string(static_cast<int>(taxaDesconto * 100)) +
+                           "% aplicado: -" + moeda(valorDesconto));
     }
 
-    void exibirDados() const override {
-        cout << "Tipo: Conta Poupanca\n";
-        Conta::exibirDados();
-        cout << "Taxa de juros: " << taxaJuros << "%\n";
+    double consultarTotal() const override { return totalBruto() - valorDesconto; }
+
+    void exibirCarrinho() const override {
+        imprimirBase("Premium");
+        if (valorDesconto > 0.0) cout << "  Desconto: -" << moeda(valorDesconto) << "\n";
+        cout << "  Total: " << moeda(consultarTotal()) << "\n";
     }
 };
 
-// ============================================================
-// FUNCOES AUXILIARES DO PROGRAMA
-// ============================================================
+static string lerTexto(const string& pergunta) {
+    string s;
+    cout << pergunta;
+    getline(cin, s);
+    return s;
+}
 
-Conta* buscarConta(const vector<unique_ptr<Conta>>& contas, const string& numero) {
-    for (size_t i = 0; i < contas.size(); ++i) {
-        if (contas[i]->getNumero() == numero) {
-            return contas[i].get();
-        }
+static int lerInt(const string& pergunta) {
+    while (true) {
+        string s = lerTexto(pergunta);
+        try {
+            size_t pos = 0;
+            int v = stoi(s, &pos);
+            if (pos == s.size()) return v;
+        } catch (...) {}
+        cout << "Entrada invalida. Digite um numero inteiro.\n";
+        if (!cin) exit(0);
     }
+}
+
+static double lerDouble(const string& pergunta) {
+    while (true) {
+        string s = lerTexto(pergunta);
+        try {
+            size_t pos = 0;
+            double v = stod(s, &pos);
+            if (pos == s.size()) return v;
+        } catch (...) {}
+        cout << "Entrada invalida. Digite um numero (use ponto: 9.90).\n";
+        if (!cin) exit(0);
+    }
+}
+
+static Carrinho* buscarCarrinho(const vector<unique_ptr<Carrinho>>& carrinhos) {
+    if (carrinhos.empty()) {
+        cout << "Nenhum carrinho cadastrado.\n";
+        return nullptr;
+    }
+    string codigo = lerTexto("Codigo do carrinho: ");
+    for (const auto& c : carrinhos) {
+        if (c->getCodigo() == codigo) return c.get();
+    }
+    cout << "Carrinho nao encontrado.\n";
     return nullptr;
 }
 
-Conta* pedirConta(const vector<unique_ptr<Conta>>& contas) {
-    string numero;
-    cout << "Numero da conta: ";
-    cin >> numero;
-
-    Conta* c = buscarConta(contas, numero);
-    if (!c) {
-        cout << "Conta nao encontrada.\n";
-    }
-    return c;
-}
-
-double lerValor(const string& msg) {
-    double v;
-    cout << msg;
-    while (!(cin >> v)) {
-        cin.clear();
-        cin.ignore(numeric_limits<streamsize>::max(), '\n');
-        cout << "Entrada invalida. " << msg;
-    }
-    return v;
-}
-
-void cadastrarConta(vector<unique_ptr<Conta>>& contas) {
-    int tipo;
-    string numero, titular;
-
-    cout << "Tipo (1=Corrente, 2=Poupanca): ";
-    cin >> tipo;
-
-    cout << "Numero da conta: ";
-    cin >> numero;
-
-    if (buscarConta(contas, numero)) {
-        cout << "Ja existe uma conta com esse numero.\n";
+static void cadastrarCarrinho(vector<unique_ptr<Carrinho>>& carrinhos) {
+    string codigo = lerTexto("Codigo: ");
+    if (codigo.empty()) {
+        cout << "Codigo nao pode ser vazio.\n";
         return;
     }
-
-    cout << "Titular: ";
-    cin.ignore(numeric_limits<streamsize>::max(), '\n');
-    getline(cin, titular);
-
-    double saldo = lerValor("Saldo inicial: ");
+    for (const auto& c : carrinhos) {
+        if (c->getCodigo() == codigo) {
+            cout << "Ja existe um carrinho com esse codigo.\n";
+            return;
+        }
+    }
+    string cliente = lerTexto("Cliente: ");
+    int tipo = lerInt("Tipo (1 = Comum, 2 = Premium): ");
 
     if (tipo == 1) {
-        double limite = lerValor("Limite de cheque especial: ");
-        contas.push_back(unique_ptr<Conta>(new ContaCorrente(numero, titular, saldo, limite)));
-        cout << "Conta corrente cadastrada!\n";
+        int limite = lerInt("Limite de itens: ");
+        if (limite <= 0) {
+            cout << "Limite deve ser maior que zero.\n";
+            return;
+        }
+        carrinhos.push_back(make_unique<CarrinhoComum>(codigo, cliente, limite));
     } else if (tipo == 2) {
-        double taxa = lerValor("Taxa de juros (%): ");
-        contas.push_back(unique_ptr<Conta>(new ContaPoupanca(numero, titular, saldo, taxa)));
-        cout << "Conta poupanca cadastrada!\n";
+        double pct = lerDouble("Desconto em % (0 a 100): ");
+        if (pct < 0 || pct > 100) {
+            cout << "Percentual invalido.\n";
+            return;
+        }
+        carrinhos.push_back(make_unique<CarrinhoPremium>(codigo, cliente, pct / 100.0));
     } else {
         cout << "Tipo invalido.\n";
+        return;
     }
+    cout << "Carrinho cadastrado!\n";
 }
 
-// ============================================================
-// FUNCAO PRINCIPAL
-// ============================================================
+static void exibirMenu() {
+    cout << "\n========== MENU ==========\n"
+         << "1 - Cadastrar carrinho\n"
+         << "2 - Adicionar produto\n"
+         << "3 - Remover produto\n"
+         << "4 - Consultar total\n"
+         << "5 - Exibir carrinho\n"
+         << "6 - Aplicar desconto (Premium)\n"
+         << "7 - Exibir historico\n"
+         << "0 - Sair\n"
+         << "==========================\n";
+}
 
 int main() {
-    vector<unique_ptr<Conta>> contas;
+    vector<unique_ptr<Carrinho>> carrinhos;
     int opcao = -1;
 
-    cout << fixed << setprecision(2);
-
     while (opcao != 0) {
-        cout << "\n===== CAIXA ELETRONICO =====\n"
-             << "1 - Cadastrar conta\n"
-             << "2 - Depositar\n"
-             << "3 - Sacar\n"
-             << "4 - Consultar saldo\n"
-             << "5 - Aplicar juros (poupanca)\n"
-             << "6 - Exibir dados da conta\n"
-             << "7 - Exibir historico\n"
-             << "0 - Sair\n"
-             << "Opcao: ";
+        exibirMenu();
+        opcao = lerInt("Opcao: ");
 
-        if (!(cin >> opcao)) {
-            break;
+        if (opcao == 0) break;
+        if (opcao == 1) {
+            cadastrarCarrinho(carrinhos);
+            continue;
+        }
+        if (opcao < 1 || opcao > 7) {
+            cout << "Opcao invalida.\n";
+            continue;
         }
 
-        if (opcao == 1) {
-            cadastrarConta(contas);
-        } else if (opcao >= 2 && opcao <= 7) {
-            Conta* c = pedirConta(contas);
-            if (!c) {
-                continue;
-            }
+        Carrinho* carrinho = buscarCarrinho(carrinhos);
+        if (carrinho == nullptr) continue;
 
-            if (opcao == 2) {
-                c->depositar(lerValor("Valor do deposito: "));
-            } else if (opcao == 3) {
-                c->sacar(lerValor("Valor do saque: "));
-            } else if (opcao == 4) {
-                cout << "Saldo atual: R$ " << c->consultarSaldo() << "\n";
-            } else if (opcao == 5) {
-                IRendimento* r = dynamic_cast<IRendimento*>(c);
-                if (r) {
-                    r->aplicarJuros();
+        switch (opcao) {
+            case 2: {
+                string nome = lerTexto("Nome do produto: ");
+                double preco = lerDouble("Preco: ");
+                int qtd = lerInt("Quantidade: ");
+                if (carrinho->adicionarItem(nome, preco, qtd)) {
+                    cout << "Produto adicionado.\n";
                 } else {
-                    cout << "Esta conta nao rende juros (nao implementa IRendimento).\n";
+                    cout << "Nao foi possivel adicionar (dados invalidos ou limite excedido).\n";
                 }
-            } else if (opcao == 6) {
-                c->exibirDados();
-            } else if (opcao == 7) {
-                c->exibirHistorico();
+                break;
             }
-        } else if (opcao != 0) {
-            cout << "Opcao invalida.\n";
+            case 3: {
+                string nome = lerTexto("Nome do produto a remover: ");
+                cout << (carrinho->removerItem(nome) ? "Produto removido.\n" : "Produto nao encontrado.\n");
+                break;
+            }
+            case 4:
+                cout << "Total: " << moeda(carrinho->consultarTotal()) << "\n";
+                break;
+            case 5:
+                carrinho->exibirCarrinho();
+                break;
+            case 6: {
+                IDesconto* desc = dynamic_cast<IDesconto*>(carrinho);
+                if (desc == nullptr) {
+                    cout << "Desconto disponivel apenas para Carrinho Premium.\n";
+                } else {
+                    desc->aplicarDesconto();
+                    cout << "Desconto aplicado. Novo total: " << moeda(carrinho->consultarTotal()) << "\n";
+                }
+                break;
+            }
+            case 7:
+                carrinho->exibirHistorico();
+                break;
+            default:
+                break;
         }
     }
 
